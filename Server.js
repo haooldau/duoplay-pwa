@@ -71,7 +71,7 @@ const MANIFEST = JSON.stringify({
 });
 const SW_JS = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>{if(!new URL(e.request.url).pathname.startsWith('/api/'))e.respondWith(fetch(e.request).catch(()=>new Response('Offline')))});";
 
-const HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="theme-color" content="#0b0d12"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><title>双声 DuoPlay PWA</title><script src="https://cdn.tailwindcss.com/3.4.17"></script></head>
+const HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta name="referrer" content="no-referrer"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="theme-color" content="#0b0d12"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg"><title>双声 DuoPlay PWA</title><script src="https://cdn.tailwindcss.com/3.4.17"></script></head>
 <body class="bg-[#0b0d12] text-slate-100 h-[100dvh] flex flex-col overflow-hidden select-none">
 <header class="px-4 py-3 bg-[#10141f] border-b border-white/10 flex items-center justify-between shrink-0">
   <div class="flex items-center gap-2"><img src="/icon.svg" class="w-7 h-7 rounded-lg"><span class="font-bold text-sm">双声 DuoPlay</span></div>
@@ -143,7 +143,7 @@ async function play(list,i){
   if(!r.ok||!r.audioUrl){nl.textContent=r.error||'未获取到播放链接（请检查登录或会员权限）';return;}
   nl.textContent=t.artist+' · '+(t.platform==='qq'?'QQ 音乐':'网易云')+(r.quality?' ('+r.quality+')':'');
   // 统一走同源 HTTPS /api/stream 代理，解决手机端拦截 http 音频与 Referer 限制
-  au.src='/api/stream?url='+encodeURIComponent(r.audioUrl);
+  au.src=r.audioUrl.replace(/^http:/i,'https:');
   au.play().catch(err=>{nl.textContent='播放被拦截，请再点一次 ▶';});
   if('mediaSession' in navigator){
     navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist});
