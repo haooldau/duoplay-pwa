@@ -1,8 +1,13 @@
+```javascript
 /**
- * 双声 DuoPlay — 单文件安卓 PWA 聚合服务 (零依赖 Node.js 18+)
- * 已预填你部署好的 Render 双平台 API 地址
+ * 双声 DuoPlay — 单文件安卓 PWA 聚合服务 (v1.2 修复 QQ 音乐播放)
+ * 修复点：
+ * 1. 自动按音质降级尝试 MP3_320 -> M800 -> MP3_128 -> M500 -> C400
+ * 2. 兼容各种 /song/urls 返回嵌套结构，自动提取播放直链
+ * 3. 新增 /api/stream 同源 HTTPS 音频流转发（彻底解决手机 Chrome 拦截 http 音频与 Referer 限制，支持拖动进度条）
  */
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
@@ -30,6 +35,25 @@ async function up(url, opt = {}) {
     try { return { ok: r.ok, status: r.status, data: JSON.parse(txt) }; }
     catch { return { ok: r.ok, status: r.status, data: txt }; }
   } finally { clearTimeout(t); }
+}
+
+function extractAudioUrl(obj) {
+  if (!obj) return '';
+  if (typeof obj === 'string') return /^https?:\/\//i.test(obj) ? obj : '';
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      const found = extractAudioUrl(item);
+      if (found) return found;
+    }
+    return '';
+  }
+  if (typeof obj === 'object') {
+    for (const v of Object.values(obj)) {
+      const found = extractAudioUrl(v);
+      if (found) return found;
+    }
+  }
+  return '';
 }
 
 const withCookie = (u, c) => { if (!c) return u; const x = new URL(u); x.searchParams.set('cookie', c); return x.toString(); };
@@ -95,7 +119,7 @@ const HTML = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><met
     <button id="qrc" class="w-full py-2 rounded-xl bg-white/10 text-xs">关闭</button>
   </div>
 </div>
-<audio id="au"></audio>
+<audio id="au" playsinline></audio>
 <script>
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 let dp, Q=[], ci=-1, PL=[], S=[], qrt;
@@ -109,15 +133,18 @@ document.querySelectorAll('.tb').forEach(b=>b.onclick=()=>{
   if(b.dataset.t==='acc')st();
 });
 au.onplay=()=>pb.textContent='⏸';au.onpause=()=>pb.textContent='▶';au.onended=()=>next();
+au.onerror=()=>{nl.textContent='音频加载失败，请重试或检查平台会员/登录状态';};
 pb.onclick=()=>au.src&&(au.paused?au.play():au.pause());nb.onclick=()=>next();
 function next(){if(Q.length)play(Q,(ci+1)%Q.length);}
 async function play(list,i){
   Q=list;ci=i;const t=Q[i];
   nt.textContent=t.title;nl.textContent='正在获取音频流...';
   const r=await fetch('/api/play?platform='+t.platform+'&rawId='+encodeURIComponent(t.rawId)).then(x=>x.json());
-  if(!r.ok){nl.textContent='获取失败，请先在账号页登录对应平台';return;}
-  nl.textContent=t.artist+' · '+(t.platform==='qq'?'QQ 音乐':'网易云');
-  au.src=r.audioUrl;au.play();
+  if(!r.ok||!r.audioUrl){nl.textContent=r.error||'未获取到播放链接（请检查登录或会员权限）';return;}
+  nl.textContent=t.artist+' · '+(t.platform==='qq'?'QQ 音乐':'网易云')+(r.quality?' ('+r.quality+')':'');
+  // 统一走同源 HTTPS /api/stream 代理，解决手机端拦截 http 音频与 Referer 限制
+  au.src='/api/stream?url='+encodeURIComponent(r.audioUrl);
+  au.play().catch(err=>{nl.textContent='播放被拦截，请再点一次 ▶';});
   if('mediaSession' in navigator){
     navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist});
     navigator.mediaSession.setActionHandler('play',()=>au.play());
@@ -127,7 +154,7 @@ async function play(list,i){
 }
 sf.onsubmit=async e=>{
   e.preventDefault();const q=sq.value.trim();if(!q)return;
-  sm.textContent='搜索中（免费服务首次唤醒可能需要 30 秒）...';
+  sm.textContent='搜索中...';
   const r=await fetch('/api/search?q='+encodeURIComponent(q)).then(x=>x.json());
   S=r.tracks||[];sm.textContent=(r.errors||[]).join(' | ');
   sr.innerHTML=S.map((t,i)=>'<div class="p-3 rounded-2xl bg-white/5 flex justify-between items-center gap-2"><div data-p="'+i+'" class="min-w-0 flex-1"><div class="font-medium truncate">'+t.title+'</div><div class="text-xs text-slate-400 truncate">'+t.artist+' · '+(t.platform==='qq'?'QQ':'网易云')+'</div></div><button data-a="'+i+'" class="px-2.5 py-1.5 rounded-xl bg-white/10 text-xs shrink-0">+ 歌单</button></div>').join('')||'<div class="text-center text-xs text-slate-500 py-8">暂无结果</div>';
@@ -174,6 +201,35 @@ qrc.onclick=()=>{clearInterval(qrt);qrm.classList.add('hidden');};
 loadPL();st();
 </script></body></html>`;
 
+function proxyAudioStream(targetUrl, req, res, redirects = 0) {
+  if (redirects > 5) { res.writeHead(502); return res.end('Too many redirects'); }
+  let parsed;
+  try { parsed = new URL(targetUrl); } catch { res.writeHead(400); return res.end('Bad URL'); }
+  const mod = parsed.protocol === 'https:' ? https : http;
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36'
+  };
+  if (req.headers.range) headers['Range'] = req.headers.range;
+  if (parsed.hostname.includes('qq.com')) headers['Referer'] = 'https://y.qq.com/';
+
+  const pReq = mod.get(targetUrl, { headers }, pRes => {
+    if ([301, 302, 303, 307, 308].includes(pRes.statusCode) && pRes.headers.location) {
+      pRes.resume();
+      const nextUrl = new URL(pRes.headers.location, targetUrl).toString();
+      return proxyAudioStream(nextUrl, req, res, redirects + 1);
+    }
+    const outHeaders = {
+      'Content-Type': pRes.headers['content-type'] || 'audio/mpeg',
+      'Accept-Ranges': 'bytes'
+    };
+    if (pRes.headers['content-length']) outHeaders['Content-Length'] = pRes.headers['content-length'];
+    if (pRes.headers['content-range']) outHeaders['Content-Range'] = pRes.headers['content-range'];
+    res.writeHead(pRes.statusCode || 200, outHeaders);
+    pRes.pipe(res);
+  });
+  pReq.on('error', () => { if (!res.headersSent) { res.writeHead(502); res.end('Stream error'); } });
+}
+
 http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://localhost');
   const p = u.pathname;
@@ -182,6 +238,12 @@ http.createServer(async (req, res) => {
     if (p === '/manifest.json') { res.writeHead(200, { 'Content-Type': 'application/manifest+json' }); return res.end(MANIFEST); }
     if (p === '/sw.js') { res.writeHead(200, { 'Content-Type': 'application/javascript' }); return res.end(SW_JS); }
     if (p === '/icon.svg') { res.writeHead(200, { 'Content-Type': 'image/svg+xml' }); return res.end(ICON_SVG); }
+
+    if (p === '/api/stream') {
+      const target = u.searchParams.get('url');
+      if (!target) { res.writeHead(400); return res.end('Missing url'); }
+      return proxyAudioStream(target, req, res);
+    }
 
     if (p === '/api/status') {
       const s = readJSON(SESSION_FILE, { cookie: '', nickname: '' });
@@ -226,10 +288,16 @@ http.createServer(async (req, res) => {
         const url = r.data?.data?.[0]?.url || '';
         return sendJSON(res, 200, { ok: Boolean(url), audioUrl: url });
       }
-      const r = await up(QQ_API + '/song/urls?mids=' + encodeURIComponent(id) + '&type=MP3_320');
-      const m = r.data?.data || {};
-      const url = typeof m === 'string' ? m : (m[id]?.url || m[id] || Object.values(m)[0]?.url || Object.values(m)[0] || '');
-      return sendJSON(res, 200, { ok: Boolean(url), audioUrl: url });
+      // QQ 音乐：依次尝试多种音质代码，避免单音质无权或参数名不匹配导致播放失败
+      const types = ['M800', 'M500', 'MP3_320', 'MP3_128', 'C400'];
+      for (const tp of types) {
+        try {
+          const r = await up(QQ_API + '/song/urls?mids=' + encodeURIComponent(id) + '&type=' + tp);
+          const url = extractAudioUrl(r.data?.data || r.data);
+          if (url) return sendJSON(res, 200, { ok: true, audioUrl: url, quality: tp });
+        } catch {}
+      }
+      return sendJSON(res, 200, { ok: false, error: 'QQ 音乐未返回直链（可能该曲目需绿钻或 Render 休眠重启后凭证已清空，需重新扫码登录）' });
     }
     if (p === '/api/playlists' && req.method === 'GET') return sendJSON(res, 200, { playlists: readJSON(PLAYLISTS_FILE, [{ id: 'pl-1', name: '双平台精选', tracks: [] }]) });
     if (p === '/api/playlists' && req.method === 'POST') { const b = await readBody(req); const l = readJSON(PLAYLISTS_FILE, []); l.push({ id: 'pl-' + Date.now(), name: b.name || '新歌单', tracks: [] }); writeJSON(PLAYLISTS_FILE, l); return sendJSON(res, 200, { playlists: l }); }
@@ -237,3 +305,4 @@ http.createServer(async (req, res) => {
     res.writeHead(404); res.end('Not Found');
   } catch (e) { sendJSON(res, 500, { ok: false, error: e.message }); }
 }).listen(PORT, '0.0.0.0', () => console.log('DuoPlay PWA on ' + PORT));
+```
