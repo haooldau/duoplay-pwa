@@ -1,4 +1,3 @@
-```javascript
 /**
  * 双声 DuoPlay — 单文件安卓 PWA 聚合服务 (v1.2 修复 QQ 音乐播放)
  * 修复点：
@@ -305,4 +304,3 @@ http.createServer(async (req, res) => {
     res.writeHead(404); res.end('Not Found');
   } catch (e) { sendJSON(res, 500, { ok: false, error: e.message }); }
 }).listen(PORT, '0.0.0.0', () => console.log('DuoPlay PWA on ' + PORT));
-```
